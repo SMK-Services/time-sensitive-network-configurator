@@ -49,13 +49,13 @@ static const char *TAG = "display";
 #define SSD1306_CMD_SET_COMPIN      0xDA
 #define SSD1306_CMD_COMPIN_64       0x12
 #define SSD1306_CMD_SET_CONTRAST    0x81
-#define SSD1306_CMD_CONTRAST        0x7F
+#define SSD1306_CMD_CONTRAST        0xCF
 #define SSD1306_CMD_SET_VCOMH       0xDB
-#define SSD1306_CMD_VCOMH_1_150     0x30
+#define SSD1306_CMD_VCOMH_1_150     0x40
 #define SSD1306_CMD_CLOCKDIV        0xD5
 #define SSD1306_CMD_CLOCKDIV_VAL    0x80
 #define SSD1306_CMD_PRECHARGE       0xD9
-#define SSD1306_CMD_PRECHARGE_VAL   0x22
+#define SSD1306_CMD_PRECHARGE_VAL   0xF1
 #define SSD1306_CMD_SET_SCROLL      0x2E   /* deactivate scroll */
 
 /* 128 * 64 / 8 = 1024 bytes of page-mapped display RAM */
@@ -156,25 +156,39 @@ static void ssd1306_flush(void) {
     static int errs = 0;
 
     for (int page = 0; page < 8; page++) {
+        /* 1) COMMAND transaction: set page + column window for this page. */
         i2c_cmd_handle_t c = i2c_cmd_link_create();
         i2c_master_start(c);
         i2c_master_write_byte(c, (ssd1306_addr() << 1) | I2C_MASTER_WRITE, 1);
         i2c_master_write_byte(c, SSD1306_CTRL_CMD, 1);
-        i2c_master_write_byte(c, 0x22, 1);                    /* page address range */
-        i2c_master_write_byte(c, (uint8_t)page, 1);           /*   page start       */
-        i2c_master_write_byte(c, (uint8_t)page, 1);           /*   page end (1 page) */
-        i2c_master_write_byte(c, 0x21, 1);                    /* column address range */
-        i2c_master_write_byte(c, (uint8_t)col_off, 1);        /*   column start      */
-        i2c_master_write_byte(c, (uint8_t)(col_off + 127), 1);/*   column end        */
-        i2c_master_write_byte(c, SSD1306_CTRL_DATA, 1);       /* data mode           */
+        i2c_master_write_byte(c, SSD1306_CMD_SET_PAGE_ADDR, 1);
+        i2c_master_write_byte(c, (uint8_t)page, 1);
+        i2c_master_write_byte(c, (uint8_t)page, 1);
+        i2c_master_write_byte(c, SSD1306_CMD_SET_COL_ADDR, 1);
+        i2c_master_write_byte(c, (uint8_t)col_off, 1);
+        i2c_master_write_byte(c, (uint8_t)(col_off + 127), 1);
+        i2c_master_stop(c);
+        esp_err_t e1 = i2c_master_cmd_begin(I2C_NUM_0, c, pdMS_TO_TICKS(200));
+        i2c_cmd_link_delete(c);
+
+        /* 2) DATA transaction: control byte 0x40 then this page's 128 bytes.
+         * A separate transaction is REQUIRED: while the control byte is 0x00
+         * every following byte is a command, so command+data cannot share a
+         * transaction (that was why the panel looked garbled). */
+        c = i2c_cmd_link_create();
+        i2c_master_start(c);
+        i2c_master_write_byte(c, (ssd1306_addr() << 1) | I2C_MASTER_WRITE, 1);
+        i2c_master_write_byte(c, SSD1306_CTRL_DATA, 1);
         i2c_master_write(c, &g_fb[page * 128], 128, 1);
         i2c_master_stop(c);
-        esp_err_t err = i2c_master_cmd_begin(I2C_NUM_0, c, pdMS_TO_TICKS(500));
+        esp_err_t e2 = i2c_master_cmd_begin(I2C_NUM_0, c, pdMS_TO_TICKS(500));
         i2c_cmd_link_delete(c);
-        if (err != ESP_OK) {
+
+        if (e1 != ESP_OK || e2 != ESP_OK) {
             errs++;
             if (errs == 1 || (errs % 25) == 0)
-                ESP_LOGE(TAG, "flush page %d FAILED err=0x%x (cum %d)", page, err, errs);
+                ESP_LOGE(TAG, "flush page %d FAILED cmd=0x%x data=0x%x (cum %d)",
+                         page, e1, e2, errs);
         }
     }
 }
