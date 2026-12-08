@@ -25,7 +25,13 @@ import time
 import random
 
 import base64
+import io
 import threading
+
+try:
+    from PIL import Image
+except Exception:
+    Image = None
 
 import requests
 import paho.mqtt.client as mqtt
@@ -44,9 +50,14 @@ RANDOM_MAX = float(os.environ.get("RANDOM_MAX", "1200"))
 CAM_URL = os.environ.get("CAM_URL", "")
 VLM_MODEL = os.environ.get("VLM_MODEL", "moondream")
 VLM_URL = os.environ.get("VLM_URL", OLLAMA_URL)
+VISION_MOTION = os.environ.get("VISION_MOTION", "1") == "1"
+VM_INTERVAL = float(os.environ.get("VM_INTERVAL", "6"))
+VM_THRESHOLD = float(os.environ.get("VM_THRESHOLD", "14"))
+VM_COOLDOWN = float(os.environ.get("VM_COOLDOWN", "45"))
 
 SENSORS = {}
 MOTION = {"flag": False}
+VM = {"trigger": 0.0}
 
 PERSONA = ("You are Piper, a sarcastic, foul-mouthed home robot talking to your human. "
            "You may swear and be rude for comedy. Always speak as Piper.")
@@ -243,6 +254,36 @@ def speak(client, text, force=False):
     client.publish(OLED_TOPIC, json.dumps({"line1": l1, "line2": l2}))
 
 
+def _grab_small():
+    if Image is None:
+        return None
+    try:
+        r = requests.get(CAM_URL, timeout=8)
+        r.raise_for_status()
+        im = Image.open(io.BytesIO(r.content)).convert("L").resize((32, 24))
+        return list(im.getdata())
+    except Exception:
+        return None
+
+
+def vision_motion_loop(client):
+    baseline = None
+    while True:
+        time.sleep(VM_INTERVAL)
+        cur = _grab_small()
+        if cur is None:
+            continue
+        if baseline is not None:
+            diff = sum(abs(a - b) for a, b in zip(cur, baseline)) / len(cur)
+            if diff >= VM_THRESHOLD and (time.time() - VM["trigger"]) > VM_COOLDOWN:
+                VM["trigger"] = time.time()
+                print(f"[commentator] vision motion diff={diff:.1f}")
+                speak(client, motion_comment(), force=True)
+                baseline = cur
+                continue
+        baseline = cur
+
+
 def main():
     try:
         client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
@@ -256,6 +297,8 @@ def main():
     client.loop_start()
     if CAM_URL:
         threading.Thread(target=cam_caption, daemon=True).start()  # warm VLM
+    if CAM_URL and VISION_MOTION and Image is not None:
+        threading.Thread(target=vision_motion_loop, args=(client,), daemon=True).start()
 
     print(f"[commentator] up; LLM={LLM_MODEL}, report every {INTERVAL}s, "
           f"random {RANDOM_MIN}-{RANDOM_MAX}s")
