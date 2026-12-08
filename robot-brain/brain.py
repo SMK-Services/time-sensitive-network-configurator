@@ -36,6 +36,9 @@ SAY_TOPIC = os.environ.get("SAY_TOPIC", "robot/say")
 PIPER_MODEL = os.environ.get("PIPER_MODEL", "")
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://localhost:11434")
 LLM_MODEL = os.environ.get("LLM_MODEL", "qwen2.5:1.5b")
+CAM_URL = os.environ.get("CAM_URL", "")
+VLM_MODEL = os.environ.get("VLM_MODEL", "moondream")
+VLM_URL = os.environ.get("VLM_URL", OLLAMA_URL)
 WHISPER_MODEL = os.environ.get("WHISPER_MODEL", "tiny")
 
 AUDIO_DIR = tempfile.mkdtemp(prefix="robot_audio_")
@@ -183,6 +186,62 @@ def llm_reply(heard):
         return ""
 
 
+def llm(prompt, npred=24):
+    try:
+        r = requests.post(f"{OLLAMA_URL}/api/generate", timeout=90, json={
+            "model": LLM_MODEL, "prompt": prompt, "stream": False, "keep_alive": -1,
+            "options": {"num_predict": npred, "temperature": 0.95}})
+        return r.json().get("response", "").strip()
+    except Exception as e:
+        print(f"[brain] llm error: {e}")
+        return ""
+
+
+def cam_caption():
+    if not CAM_URL:
+        return ""
+    try:
+        r = None
+        for _ in range(3):
+            try:
+                r = requests.get(CAM_URL, timeout=8)
+                r.raise_for_status()
+                break
+            except Exception:
+                r = None
+                time.sleep(0.4)
+        if r is None:
+            raise RuntimeError("cam fetch failed")
+        import base64
+        b64 = base64.b64encode(r.content).decode()
+        r = requests.post(f"{VLM_URL}/api/generate", timeout=150, json={
+            "model": VLM_MODEL, "prompt": "Describe what is visible in this photo in one short sentence.",
+            "images": [b64], "stream": False, "keep_alive": -1, "options": {"num_predict": 48}})
+        return r.json().get("response", "").strip()
+    except Exception as e:
+        print(f"[brain] cam/vlm error: {e}")
+        return ""
+
+
+_LOOK_WORDS = ("look", "see", "sight", "camera", "describe", "in front of you",
+               "take a photo", "take a picture", "what's this", "what is this", "show me")
+
+
+def _is_look(heard):
+    h = heard.lower()
+    return any(w in h for w in _LOOK_WORDS)
+
+
+def vision_reply():
+    cap = cam_caption()
+    if not cap:
+        return llm("You are Piper, a sarcastic home robot. You tried to look with your camera but it failed. Say a short sarcastic annoyed line (max 14 words).", 30) \
+            or "I can't see a thing right now, try again."
+    return llm("You are Piper, a funny, sarcastic, foul-mouthed home robot. You just looked through "
+               f"your camera and you see: {cap}. Describe it to the human in ONE short, sarcastic, "
+               "funny sentence (max 20 words). You may swear.", 40) or f"I see {cap}."
+
+
 def process_utterance(body):
     try:
         import array
@@ -200,7 +259,7 @@ def process_utterance(body):
     heard = stt(body)
     if heard:
         print(f"[brain] heard: {heard!r}")
-        reply = llm_reply(heard)
+        reply = vision_reply() if _is_look(heard) else llm_reply(heard)
         if reply and CLIENT:
             CLIENT.publish(SAY_TOPIC, reply)
             print(f"[brain] reply -> {reply!r}")
@@ -279,6 +338,9 @@ def _speak(client, text):
 
 def main():
     _preload_piper()
+    if CAM_URL:
+        import threading as _th
+        _th.Thread(target=cam_caption, daemon=True).start()   # warm the camera+VLM
     global CLIENT
     print(f"[brain] HTTP {BRAIN_IP}:{HTTP_PORT} serving {AUDIO_DIR}")
     start_http_server()

@@ -194,8 +194,17 @@ def cam_caption():
     if not CAM_URL:
         return ""
     try:
-        r = requests.get(CAM_URL, timeout=6)
-        r.raise_for_status()
+        r = None
+        for _ in range(3):
+            try:
+                r = requests.get(CAM_URL, timeout=8)
+                r.raise_for_status()
+                break
+            except Exception:
+                r = None
+                time.sleep(0.4)
+        if r is None:
+            raise RuntimeError("cam fetch failed")
         b64 = base64.b64encode(r.content).decode()
         r = requests.post(f"{VLM_URL}/api/generate", timeout=150, json={
             "model": VLM_MODEL, "prompt": "Describe what is visible in this photo in one short sentence.",
