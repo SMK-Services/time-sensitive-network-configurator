@@ -216,7 +216,7 @@ def cam_caption():
         b64 = base64.b64encode(r.content).decode()
         r = requests.post(f"{VLM_URL}/api/generate", timeout=150, json={
             "model": VLM_MODEL, "prompt": "Describe what is visible in this photo in one short sentence.",
-            "images": [b64], "stream": False, "keep_alive": -1, "options": {"num_predict": 48}})
+            "images": [b64], "stream": False, "keep_alive": 20, "options": {"num_predict": 32}})
         return r.json().get("response", "").strip()
     except Exception as e:
         print(f"[brain] cam/vlm error: {e}")
@@ -338,9 +338,6 @@ def _speak(client, text):
 
 def main():
     _preload_piper()
-    if CAM_URL:
-        import threading as _th
-        _th.Thread(target=cam_caption, daemon=True).start()   # warm the camera+VLM
     global CLIENT
     print(f"[brain] HTTP {BRAIN_IP}:{HTTP_PORT} serving {AUDIO_DIR}")
     start_http_server()

@@ -194,11 +194,9 @@ def random_comment():
 
 
 def motion_comment():
-    cap = cam_caption()
-    vis = f" The camera shows: {cap}." if cap else ""
-    prompt = PERSONA + (" You just detected someone moving nearby." + vis +
-                        " React in ONE short, sarcastic, funny sentence (max 20 words).")
-    return llm(prompt, 32) or random.choice(FALLBACK_MOTION)
+    prompt = PERSONA + (" You just sensed someone moving nearby. React in ONE short, "
+                        "sarcastic, funny sentence (max 18 words).")
+    return llm(prompt, 28) or random.choice(FALLBACK_MOTION)
 
 
 def cam_caption():
@@ -219,7 +217,7 @@ def cam_caption():
         b64 = base64.b64encode(r.content).decode()
         r = requests.post(f"{VLM_URL}/api/generate", timeout=150, json={
             "model": VLM_MODEL, "prompt": "Describe what is visible in this photo in one short sentence.",
-            "images": [b64], "stream": False, "keep_alive": -1, "options": {"num_predict": 48}})
+            "images": [b64], "stream": False, "keep_alive": 20, "options": {"num_predict": 32}})
         return r.json().get("response", "").strip()
     except Exception as e:
         print(f"[commentator] cam/vlm err: {e}")
@@ -295,8 +293,6 @@ def main():
     client.on_message = on_message
     client.connect(MQTT_HOST, 1883, 60)
     client.loop_start()
-    if CAM_URL:
-        threading.Thread(target=cam_caption, daemon=True).start()  # warm VLM
     if CAM_URL and VISION_MOTION and Image is not None:
         threading.Thread(target=vision_motion_loop, args=(client,), daemon=True).start()
 
