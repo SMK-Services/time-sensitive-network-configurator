@@ -16,6 +16,7 @@
 
 void htsn_mic_init(void);
 bool htsn_mic_ready(void);
+bool htsn_mic_capturing(void);   /* true while actively recording a clip */
 void htsn_mic_listen(int ms);   /* queue a capture (non-blocking) */
 
 #endif /* HTSN_MIC_H */

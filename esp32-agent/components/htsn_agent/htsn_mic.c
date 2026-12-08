@@ -74,6 +74,8 @@ static void http_post(const char *url, const uint8_t *data, int len)
     esp_http_client_cleanup(c);
 }
 
+static volatile bool g_capturing = false;
+
 static void mic_task(void *arg)
 {
     (void)arg;
@@ -83,6 +85,7 @@ static void mic_task(void *arg)
         ESP_LOGI(TAG, "capture start %d ms", ms);
         int total = MIC_RATE * ms / 1000;
         if (total <= 0) continue;
+        g_capturing = true;
         static uint8_t wav[44 + MIC_RATE * MIC_MAX_MS / 1000 * 2];  /* static: no heap churn */
         wav_header(wav, (uint32_t)total * 2, MIC_RATE);
         int16_t *out = (int16_t *)(wav + 44);
@@ -115,6 +118,7 @@ static void mic_task(void *arg)
             ESP_LOGI(TAG, "SPEECH peak=%d -> POST", pk);
             http_post(STT_URL, wav, 44 + got * 2);
         }
+        g_capturing = false;
     }
 }
 
@@ -160,3 +164,5 @@ void htsn_mic_listen(int ms)
     if (ms > MIC_MAX_MS) ms = MIC_MAX_MS;
     xQueueSend(s_q, &ms, 0);
 }
+
+bool htsn_mic_capturing(void) { return g_capturing; }

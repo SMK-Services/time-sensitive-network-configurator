@@ -33,6 +33,7 @@ MQTT_PASS = os.environ.get("MQTT_PASS", "")
 DEVICE_ID = os.environ.get("DEVICE_ID", "esp32-01")
 HTTP_PORT = int(os.environ.get("HTTP_PORT", "8080"))
 SAY_TOPIC = os.environ.get("SAY_TOPIC", "robot/say")
+OLED_TOPIC = f"tsn/cmd/{DEVICE_ID}/display"
 PIPER_MODEL = os.environ.get("PIPER_MODEL", "")
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://localhost:11434")
 LLM_MODEL = os.environ.get("LLM_MODEL", "qwen2.5:1.5b")
@@ -242,6 +243,17 @@ def vision_reply():
                "funny sentence (max 20 words). You may swear.", 40) or f"I see {cap}."
 
 
+def _show(l1, l2):
+    if not CLIENT:
+        return
+    try:
+        CLIENT.publish(OLED_TOPIC, json.dumps({
+            "line1": " ".join(str(l1).split())[:21],
+            "line2": " ".join(str(l2).split())[:21]}))
+    except Exception:
+        pass
+
+
 def process_utterance(body):
     try:
         import array
@@ -259,9 +271,11 @@ def process_utterance(body):
     heard = stt(body)
     if heard:
         print(f"[brain] heard: {heard!r}")
+        _show("You: " + heard, "thinking...")
         reply = vision_reply() if _is_look(heard) else llm_reply(heard)
         if reply and CLIENT:
             CLIENT.publish(SAY_TOPIC, reply)
+            _show("You: " + heard, "Piper: " + reply)
             print(f"[brain] reply -> {reply!r}")
 
 

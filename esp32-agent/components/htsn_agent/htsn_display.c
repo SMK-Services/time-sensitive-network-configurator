@@ -28,6 +28,7 @@
 #include "htsn_mqtt.h"
 #include "htsn_json.h"
 #include "htsn_audio.h"
+#include "htsn_mic.h"
 
 static const char *TAG = "display";
 
@@ -887,18 +888,23 @@ static void hud_render(void) {
 static void face_render(void) {
     fb_clear();
     int64_t ms = esp_timer_get_time() / 1000;
-    bool blink = (ms % 3200) < 130;          /* quick blink every ~3.2 s */
+    bool talking = htsn_audio_ready() && htsn_audio_busy();
+    bool listening = !talking && htsn_mic_ready() && htsn_mic_capturing();
+    bool blink = !listening && ((ms % 3200) < 130);
     const int ey = 26;
+    int r = listening ? 12 : 9;             /* wide, attentive eyes while listening */
     if (blink) {
         fb_fill_rect(44 - 9, ey - 1, 18, 3);
         fb_fill_rect(84 - 9, ey - 1, 18, 3);
     } else {
-        fb_fill_circle(44, ey, 9);
-        fb_fill_circle(84, ey, 9);
+        fb_fill_circle(44, ey, r);
+        fb_fill_circle(84, ey, r);
     }
-    if (htsn_audio_ready() && htsn_audio_busy()) {
+    if (talking) {
         int h = 4 + (int)((g_face_t * 7) % 10);   /* open mouth while talking */
         fb_fill_rect(64 - 13, 44 - h / 2, 26, h);
+    } else if (listening) {
+        fb_fill_circle(64, 47, 4);                /* small 'o' - attentive */
     } else {
         for (int x = -13; x <= 13; x++) {         /* smile */
             int y = 46 - (x * x) / 80;
@@ -906,7 +912,7 @@ static void face_render(void) {
             fb_set_px(64 + x, y + 1);
         }
     }
-    fb_text_centered(7, "PIPER");
+    fb_text_centered(7, listening ? "listening" : "PIPER");
     g_face_t++;
 }
 
