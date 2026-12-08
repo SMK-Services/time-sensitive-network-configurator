@@ -28,7 +28,7 @@ static const char *TAG = "mic";
 #define MIC_PORT       I2S_NUM_1
 #define MIC_RATE       16000
 #define MIC_MAX_MS     1500
-#define MIC_SPEECH_PEAK 1500   /* raw int16 peak; speech >> ambient */
+#define MIC_SPEECH_PEAK 800    /* attenuated (-6 dB) int16 peak; speech >> ambient */
 #ifndef STT_URL
 #define STT_URL        "http://192.168.0.183:8080/stt"
 #endif
@@ -107,7 +107,7 @@ static void mic_task(void *arg)
             }
             if (n > total - got) n = total - got;
             for (int i = 0; i < n; i++) {
-                out[got + i] = (int16_t)(buf[i] >> 16);   /* 24-bit MSB -> 16-bit */
+                out[got + i] = (int16_t)(buf[i] >> 17);   /* 24-bit -> 16-bit at -6 dB (curbs clipping) */
             }
             got += n;
             if (n == 0) break;

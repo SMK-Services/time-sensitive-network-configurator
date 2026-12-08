@@ -271,6 +271,10 @@ def process_utterance(body):
     heard = stt(body)
     if heard:
         print(f"[brain] heard: {heard!r}")
+        _h = heard.lower()
+        if "piper" not in _h and "robot" not in _h:
+            print(f"[brain] ignored (no wake word): {heard!r}")
+            return
         _show("You: " + heard, "thinking...")
         reply = vision_reply() if _is_look(heard) else llm_reply(heard)
         if reply and CLIENT:
