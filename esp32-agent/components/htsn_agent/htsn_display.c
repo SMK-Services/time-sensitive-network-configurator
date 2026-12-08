@@ -20,10 +20,14 @@
 #include "esp_timer.h"
 #include "driver/gpio.h"
 #include "driver/i2c.h"
+#include "esp_system.h"
+#include "esp_wifi.h"
+#include "esp_netif.h"
 
 #include "htsn_display.h"
 #include "htsn_mqtt.h"
 #include "htsn_json.h"
+#include "htsn_audio.h"
 
 static const char *TAG = "display";
 
@@ -91,6 +95,13 @@ static bool g_hud = true;                      /* 4-corner HUD vs 2-line text */
 static float g_hum = 0, g_press = 0, g_temp = 0;
 static int   g_pir = 0, g_light = 0;
 static int64_t g_last_telem_us = -1;           /* when we last saw telemetry */
+
+/* ---- button-selectable screens (default = Piper face) ---- */
+enum { SCREEN_FACE = 0, SCREEN_SENSORS, SCREEN_SYSTEM, SCREEN_ASSISTANT };
+static int g_screen = SCREEN_FACE;
+static int64_t g_last_input_us = 0;
+static const int64_t AUTO_RETURN_US = 20000000LL;   /* back to face after 20 s idle */
+static int g_face_t = 0;
 
 /* ---- button action callback ---- */
 static htsn_display_btn_cb g_btn_cb = NULL;
@@ -327,6 +338,17 @@ static void fb_set_px(int x, int y) {
     g_fb[(y >> 3) * 128 + x] |= (uint8_t)(1 << (y & 7));
 }
 
+static void fb_fill_rect(int x, int y, int w, int h) {
+    for (int j = 0; j < h; j++)
+        for (int i = 0; i < w; i++) fb_set_px(x + i, y + j);
+}
+
+static void fb_fill_circle(int cx, int cy, int r) {
+    for (int y = -r; y <= r; y++)
+        for (int x = -r; x <= r; x++)
+            if (x * x + y * y <= r * r) fb_set_px(cx + x, cy + y);
+}
+
 static void draw_text_px(int x, int y, const char *text) {
     if (!text) return;
     for (const char *p = text; *p; p++) {
@@ -455,6 +477,11 @@ static void buttons_tick(void) {
         if (committed == 0 && raw == 1) {
             g_btn_rising |= (1u << i);
             ESP_LOGI(TAG, "button %d (%s) pressed", i + 1, g_btn_label[i]);
+            g_last_input_us = now;
+            g_screen = (i == 0) ? SCREEN_SENSORS :
+                       (i == 1) ? SCREEN_SYSTEM :
+                       (i == 2) ? SCREEN_ASSISTANT : SCREEN_FACE;
+            g_last_render_us = 0;
             char topic[64], payload[96];
             /* labelled event so the monitor shows which physical button */
             snprintf(topic, sizeof(topic), "tsn/button/%s/%s", g_dev_id, g_btn_label[i]);
@@ -857,6 +884,70 @@ static void hud_render(void) {
     /* flush is done by the caller through the dirty check */
 }
 
+static void face_render(void) {
+    fb_clear();
+    int64_t ms = esp_timer_get_time() / 1000;
+    bool blink = (ms % 3200) < 130;          /* quick blink every ~3.2 s */
+    const int ey = 26;
+    if (blink) {
+        fb_fill_rect(44 - 9, ey - 1, 18, 3);
+        fb_fill_rect(84 - 9, ey - 1, 18, 3);
+    } else {
+        fb_fill_circle(44, ey, 9);
+        fb_fill_circle(84, ey, 9);
+    }
+    if (htsn_audio_ready() && htsn_audio_busy()) {
+        int h = 4 + (int)((g_face_t * 7) % 10);   /* open mouth while talking */
+        fb_fill_rect(64 - 13, 44 - h / 2, 26, h);
+    } else {
+        for (int x = -13; x <= 13; x++) {         /* smile */
+            int y = 46 - (x * x) / 80;
+            fb_set_px(64 + x, y);
+            fb_set_px(64 + x, y + 1);
+        }
+    }
+    fb_text_centered(7, "PIPER");
+    g_face_t++;
+}
+
+static void system_render(void) {
+    char row[24];
+    fb_clear();
+    fb_text(0, 0, "SYSTEM");
+    wifi_ap_record_t ap;
+    if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK)
+        snprintf(row, sizeof(row), "WiFi %d dBm", ap.rssi);
+    else
+        snprintf(row, sizeof(row), "WiFi --");
+    fb_text(0, 1, row);
+    esp_netif_t *n = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
+    esp_netif_ip_info_t ip;
+    if (n && esp_netif_get_ip_info(n, &ip) == ESP_OK && ip.ip.addr)
+        snprintf(row, sizeof(row), "IP " IPSTR, IP2STR(&ip.ip));
+    else
+        snprintf(row, sizeof(row), "IP --");
+    fb_text(0, 2, row);
+    snprintf(row, sizeof(row), "MQTT %s", g_mq ? "up" : "down");
+    fb_text(0, 3, row);
+    snprintf(row, sizeof(row), "Heap %uk", (unsigned)(esp_get_free_heap_size() / 1024));
+    fb_text(0, 4, row);
+    int64_t s = esp_timer_get_time() / 1000000;
+    snprintf(row, sizeof(row), "Up %02d:%02d:%02d",
+             (int)(s / 3600), (int)((s / 60) % 60), (int)(s % 60));
+    fb_text(0, 5, row);
+    fb_text(0, 7, g_dev_id);
+}
+
+static void assistant_render(void) {
+    fb_clear();
+    fb_text(0, 0, "PIPER");
+    fb_text(0, 2, g_line1);
+    fb_text(0, 4, g_line2);
+    fb_text(0, 6, g_mq ? "brain: online" : "brain: offline");
+    bool talk = htsn_audio_ready() && htsn_audio_busy();
+    fb_text(0, 7, talk ? "speaking..." : "idle");
+}
+
 void htsn_display_tick(void) {
     buttons_tick();
 
@@ -903,22 +994,23 @@ void htsn_display_tick(void) {
     /* Info-panel refresh policy: re-render at most every RENDER_INTERVAL_US.
      * Between renders the panel holds the last frame (no flicker). */
     int64_t now = esp_timer_get_time();
-    if (now - g_last_render_us < RENDER_INTERVAL_US) return;
 
-    if (g_hud) {
-        hud_render();
-    } else {
-        fb_clear();
-        fb_text(0, 0, g_line1);
-        fb_text(0, 1, g_line2);
-        char tmp[24];
-        int b1 = (int)((g_btn_levels >> 0) & 1u);
-        int b2 = (int)((g_btn_levels >> 1) & 1u);
-        int b3 = (int)((g_btn_levels >> 2) & 1u);
-        int b4 = (int)((g_btn_levels >> 3) & 1u);
-        snprintf(tmp, sizeof(tmp), "1:%d 2:%d 3:%d 4:%d", b1, b2, b3, b4);
-        fb_text(0, 6, tmp);
-        fb_text(0, 7, g_dev_id);
+    /* auto-return to the face after inactivity */
+    if (g_screen != SCREEN_FACE && (now - g_last_input_us) > AUTO_RETURN_US) {
+        g_screen = SCREEN_FACE;
+        g_last_render_us = 0;
+    }
+
+    /* the face animates (blink / talking mouth), so refresh it often;
+     * the data screens change slowly so 1 s is plenty. */
+    int64_t interval = (g_screen == SCREEN_FACE) ? 120000LL : 1000000LL;
+    if (now - g_last_render_us < interval) return;
+
+    switch (g_screen) {
+        case SCREEN_SENSORS:   hud_render();       break;
+        case SCREEN_SYSTEM:    system_render();     break;
+        case SCREEN_ASSISTANT: assistant_render();  break;
+        default:               face_render();       break;
     }
 
     /* Dirty check: only push a flush when the frame actually changed. This is
