@@ -54,13 +54,14 @@ VISION_MOTION = os.environ.get("VISION_MOTION", "1") == "1"
 VM_INTERVAL = float(os.environ.get("VM_INTERVAL", "6"))
 VM_THRESHOLD = float(os.environ.get("VM_THRESHOLD", "14"))
 VM_COOLDOWN = float(os.environ.get("VM_COOLDOWN", "45"))
+MOTION_COOLDOWN = float(os.environ.get("MOTION_COOLDOWN", "120"))
 
 SENSORS = {}
 MOTION = {"flag": False}
 VM = {"trigger": 0.0}
 
-PERSONA = ("You are Piper, a sarcastic, foul-mouthed home robot talking to your human. "
-           "You may swear and be rude for comedy. Always speak as Piper.")
+PERSONA = ("You are a sarcastic, foul-mouthed home robot talking to your human. "
+           "You may swear and be rude for comedy. NEVER say your own name or the word 'Piper'.")
 
 FALLBACK_RANDOM = [
     "I'm not saying you're lazy, but the dust is putting up a fight.",
@@ -188,15 +189,11 @@ def periodic_comment():
 
 
 def random_comment():
-    prompt = PERSONA + (" Say ONE short, random, sarcastic, funny remark about humans, "
-                        "life, or being a robot (max 20 words).")
-    return llm(prompt, 30) or random.choice(FALLBACK_RANDOM)
+    return random.choice(FALLBACK_RANDOM)
 
 
 def motion_comment():
-    prompt = PERSONA + (" You just sensed someone moving nearby. React in ONE short, "
-                        "sarcastic, funny sentence (max 18 words).")
-    return llm(prompt, 28) or random.choice(FALLBACK_MOTION)
+    return random.choice(FALLBACK_MOTION)
 
 
 def cam_caption():
@@ -304,7 +301,9 @@ def main():
     while True:
         if MOTION["flag"]:
             MOTION["flag"] = False
-            speak(client, motion_comment(), force=True)
+            if (time.time() - VM["trigger"]) > MOTION_COOLDOWN:
+                VM["trigger"] = time.time()
+                speak(client, motion_comment(), force=True)
         now = time.time()
         if now >= next_report:
             speak(client, periodic_comment())

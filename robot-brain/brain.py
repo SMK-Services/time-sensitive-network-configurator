@@ -20,6 +20,7 @@ import socket
 import shutil
 import tempfile
 import threading
+import re
 import subprocess
 import http.server
 import wave
@@ -178,7 +179,7 @@ def llm_reply(heard):
     try:
         r = requests.post(f"{OLLAMA_URL}/api/generate", timeout=60, json={
             "model": LLM_MODEL,
-            "prompt": ("You are Piper, a funny, sarcastic, foul-mouthed home robot. You may swear and make rude, edgy jokes freely (profanity is allowed and encouraged for comedy). Never refuse or moralize. Always call yourself Piper (never as \"robot\"). The person just said: "
+            "prompt": ("You are a funny, sarcastic, foul-mouthed home robot. You may swear and make rude, edgy jokes freely (profanity is allowed and encouraged for comedy). Never refuse or moralize. NEVER say your own name or the word 'Piper', and never repeat what the person said - just reply directly. The person said: "
                        f"\"{heard}\". Reply in ONE short, punchy, funny sentence (max 14 words)."),
             "stream": False, "keep_alive": -1, "options": {"num_predict": 24, "temperature": 0.95}})
         return r.json().get("response", "").strip()
@@ -236,11 +237,11 @@ def _is_look(heard):
 def vision_reply():
     cap = cam_caption()
     if not cap:
-        return llm("You are Piper, a sarcastic home robot. You tried to look with your camera but it failed. Say a short sarcastic annoyed line (max 14 words).", 30) \
+        return llm("You are a sarcastic home robot. You tried to look with your camera but it failed. Say a short sarcastic annoyed line (max 14 words).", 30) \
             or "I can't see a thing right now, try again."
-    return llm("You are Piper, a funny, sarcastic, foul-mouthed home robot. You just looked through "
-               f"your camera and you see: {cap}. Describe it to the human in ONE short, sarcastic, "
-               "funny sentence (max 20 words). You may swear.", 40) or f"I see {cap}."
+    return llm("You are a funny, sarcastic home robot (never say your name). You just looked "
+               f"through your camera and see: {cap}. Describe it in ONE short, sarcastic, funny "
+               "sentence (max 20 words). You may swear.", 40) or f"I see {cap}."
 
 
 def _show(l1, l2):
@@ -276,10 +277,18 @@ def process_utterance(body):
             print(f"[brain] ignored (no wake word): {heard!r}")
             return
         _show("You: " + heard, "thinking...")
-        reply = vision_reply() if _is_look(heard) else llm_reply(heard)
+        # strip the wake word so the model doesn't echo it back
+        heard_clean = re.sub(r"(?i)\b(hey\s+)?(piper|robot)\b", " ", heard)
+        heard_clean = " ".join(heard_clean.split()).strip(" ,.!?;:'\"")
+        if heard_clean:
+            reply = vision_reply() if _is_look(heard_clean) else llm_reply(heard_clean)
+        else:
+            reply = llm("Someone just said your name to get your attention. Reply in ONE short "
+                        "sarcastic sentence (max 8 words). Do not say your name.", 20) or "Yeah? What do you want?"
+        reply = " ".join(re.sub(r"(?i)\bpiper\b", "", reply or "").split())
         if reply and CLIENT:
             CLIENT.publish(SAY_TOPIC, reply)
-            _show("You: " + heard, "Piper: " + reply)
+            _show("You: " + heard, "Reply: " + reply)
             print(f"[brain] reply -> {reply!r}")
 
 

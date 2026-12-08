@@ -90,11 +90,13 @@ static void mic_task(void *arg)
         wav_header(wav, (uint32_t)total * 2, MIC_RATE);
         int16_t *out = (int16_t *)(wav + 44);
         int got = 0;
+        bool was_playing = false;
         int32_t buf[512];
         static int logged_raw = 0;
         while (got < total) {
             size_t rd = 0;
             esp_err_t e = i2s_read(MIC_PORT, buf, sizeof(buf), &rd, pdMS_TO_TICKS(1000));
+            if (htsn_audio_busy()) was_playing = true;
             static int dbg = 0;
             if (!dbg) { dbg = 1; ESP_LOGI(TAG, "read rc=%d rd=%u", (int)e, (unsigned)rd); }
             if (e != ESP_OK) { ESP_LOGW(TAG, "i2s_read err %d", (int)e); break; }
@@ -114,7 +116,7 @@ static void mic_task(void *arg)
         }
         int pk = 0;
         for (int i = 0; i < got; i++) { int v = out[i]; if (v < 0) v = -v; if (v > pk) pk = v; }
-        if (got > 0 && pk >= MIC_SPEECH_PEAK && !htsn_audio_busy()) {
+        if (got > 0 && pk >= MIC_SPEECH_PEAK && !was_playing && !htsn_audio_busy()) {
             ESP_LOGI(TAG, "SPEECH peak=%d -> POST", pk);
             http_post(STT_URL, wav, 44 + got * 2);
         }
