@@ -24,6 +24,9 @@ import json
 import time
 import random
 
+import base64
+import threading
+
 import requests
 import paho.mqtt.client as mqtt
 
@@ -38,6 +41,9 @@ LLM_MODEL = os.environ.get("LLM_MODEL", "qwen2.5:1.5b")
 INTERVAL = float(os.environ.get("INTERVAL", "1800"))     # 30 minutes
 RANDOM_MIN = float(os.environ.get("RANDOM_MIN", "600"))
 RANDOM_MAX = float(os.environ.get("RANDOM_MAX", "1200"))
+CAM_URL = os.environ.get("CAM_URL", "")
+VLM_MODEL = os.environ.get("VLM_MODEL", "moondream")
+VLM_URL = os.environ.get("VLM_URL", OLLAMA_URL)
 
 SENSORS = {}
 MOTION = {"flag": False}
@@ -159,12 +165,14 @@ def periodic_comment():
     if not items:
         return ""
     facts = "; ".join(f"{r} -> {a}" for r, a in items)
-    prompt = (f"{PERSONA} Current readings, each with your suggested action: {facts}. "
-              "For EACH value say the number and its action in a short clause; be brief and "
-              "sarcastic, under 45 words total.")
-    out = llm(prompt, 170)
+    cap = cam_caption()
+    vis = f" The camera also sees: {cap}." if cap else ""
+    prompt = (f"{PERSONA} Current readings, each with your suggested action: {facts}.{vis} "
+              "Briefly give each value and its action, weave in what the camera sees if present, "
+              "be sarcastic and funny, under 60 words total.")
+    out = llm(prompt, 210)
     if not out:
-        out = "; ".join(f"{r}: {a}" for r, a in items) + "."
+        out = "; ".join(f"{r}: {a}" for r, a in items) + "." + (f" I can see {cap}." if cap else "")
     return out
 
 
@@ -175,9 +183,27 @@ def random_comment():
 
 
 def motion_comment():
-    prompt = PERSONA + (" You just detected someone moving nearby. React in ONE short, "
-                        "sarcastic, funny sentence (max 18 words).")
-    return llm(prompt, 24) or random.choice(FALLBACK_MOTION)
+    cap = cam_caption()
+    vis = f" The camera shows: {cap}." if cap else ""
+    prompt = PERSONA + (" You just detected someone moving nearby." + vis +
+                        " React in ONE short, sarcastic, funny sentence (max 20 words).")
+    return llm(prompt, 32) or random.choice(FALLBACK_MOTION)
+
+
+def cam_caption():
+    if not CAM_URL:
+        return ""
+    try:
+        r = requests.get(CAM_URL, timeout=6)
+        r.raise_for_status()
+        b64 = base64.b64encode(r.content).decode()
+        r = requests.post(f"{VLM_URL}/api/generate", timeout=150, json={
+            "model": VLM_MODEL, "prompt": "Describe what is visible in this photo in one short sentence.",
+            "images": [b64], "stream": False, "keep_alive": -1, "options": {"num_predict": 48}})
+        return r.json().get("response", "").strip()
+    except Exception as e:
+        print(f"[commentator] cam/vlm err: {e}")
+        return ""
 
 
 def two_lines(text, width=16):
@@ -219,6 +245,8 @@ def main():
     client.on_message = on_message
     client.connect(MQTT_HOST, 1883, 60)
     client.loop_start()
+    if CAM_URL:
+        threading.Thread(target=cam_caption, daemon=True).start()  # warm VLM
 
     print(f"[commentator] up; LLM={LLM_MODEL}, report every {INTERVAL}s, "
           f"random {RANDOM_MIN}-{RANDOM_MAX}s")

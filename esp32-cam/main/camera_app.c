@@ -413,6 +413,22 @@ static esp_err_t stream_handler(httpd_req_t *req) {
     return res;
 }
 
+/* Single still capture: one JPEG for vision captions / thumbnails. */
+static esp_err_t jpg_handler(httpd_req_t *req) {
+    camera_fb_t *fb = esp_camera_fb_get();
+    if (!fb) {
+        httpd_resp_set_status(req, "503 Service Unavailable");
+        httpd_resp_send(req, "no frame", HTTPD_RESP_USE_STRLEN);
+        return ESP_OK;
+    }
+    httpd_resp_set_type(req, "image/jpeg");
+    httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-cache");
+    httpd_resp_send(req, (const char *)fb->buf, (ssize_t)fb->len);
+    esp_camera_fb_return(fb);
+    return ESP_OK;
+}
+
 /* Serve the "last recording" still: /sdcard/last.jpg (updated at the start of
  * every clip). Returns a single JPEG for the Devices page thumbnail. */
 static esp_err_t last_handler(httpd_req_t *req) {
@@ -698,6 +714,11 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
                     .handler = last_handler, .user_ctx = NULL,
                 };
                 httpd_register_uri_handler(g_stream_server, &last_uri);
+                static httpd_uri_t jpg_uri = {
+                    .uri = "/jpg", .method = HTTP_GET,
+                    .handler = jpg_handler, .user_ctx = NULL,
+                };
+                httpd_register_uri_handler(g_stream_server, &jpg_uri);
                 static httpd_uri_t replay_uri = {
                     .uri = "/replay.mjpeg", .method = HTTP_GET,
                     .handler = replay_handler, .user_ctx = NULL,
